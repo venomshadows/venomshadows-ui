@@ -30,7 +30,8 @@ class SSOClient:
 
     def __init__(self, app, *, service, is_authenticated, establish, clear,
                  login_endpoint, home_endpoint, auth_url='https://auth.venomshadows.ru',
-                 public_key=None, allow_http=False):
+                 public_key=None, allow_http=False, extra_public_endpoints=(),
+                 machine_paths=('/api/', '/healthz')):
         self.service = service.lower()
         if self.service not in SERVICE_KEYS:
             raise ValueError('Unknown SSO service')
@@ -45,6 +46,17 @@ class SSOClient:
         self.auth_url = auth_url
         self.is_authenticated, self.establish, self.clear = is_authenticated, establish, clear
         self.login_endpoint, self.home_endpoint = login_endpoint, home_endpoint
+        if isinstance(extra_public_endpoints, (str, bytes)):
+            raise TypeError('extra_public_endpoints must be a sequence of endpoint names, not a string')
+        self.public_endpoints = (self.public_endpoints
+                                 | frozenset({login_endpoint, 'static'})
+                                 | frozenset(extra_public_endpoints))
+        if isinstance(machine_paths, (str, bytes)):
+            raise TypeError('machine_paths must be a sequence of path prefixes, not a string')
+        self.machine_paths = tuple(machine_paths)
+        if any(not isinstance(prefix, str) or not prefix.startswith('/') or prefix.strip('/') == ''
+               for prefix in self.machine_paths):
+            raise ValueError('machine_paths: each prefix starts with "/" and is not the root')
         key = public_key if public_key is not None else os.environ.get('VENOM_SSO_PUBLIC_KEY')
         key = key.strip() if isinstance(key, str) else key
         self.enabled = bool(key)
@@ -191,6 +203,14 @@ class SSOClient:
             return jsonify(ok=False), 400
         return jsonify(ok=True)
 
+    def _is_machine_path(self, path):
+        """Prefix match on a whole path segment: /healthz and /healthz/x, not /healthzx."""
+        for prefix in self.machine_paths:
+            base = prefix.rstrip('/')
+            if path == base or path.startswith(base + '/'):
+                return True
+        return False
+
     def _check_session(self):
         if 'sso_sid' not in session:
             return None
@@ -206,8 +226,10 @@ class SSOClient:
         if invalid:
             self.clear()
             session.clear()
-            # Protocol endpoints must remain usable, especially logout retries.
-            if request.endpoint in self.public_endpoints:
+            # Clear stale browser credentials even on public and machine routes.
+            # Their own authentication and CSRF guards still run normally.
+            if (request.endpoint in self.public_endpoints
+                    or self._is_machine_path(request.path)):
                 return None
             if request.method == 'GET':
                 next_path = self._safe_next(request.full_path[:-1] if request.full_path.endswith('?') and not request.query_string else request.full_path)

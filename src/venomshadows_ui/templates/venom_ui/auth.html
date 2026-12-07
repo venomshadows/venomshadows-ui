@@ -4,7 +4,7 @@
 <main class="auth" id="main">
   <div class="panel auth__card">
     <div class="auth__brand">{{ ui.logo('auth') }}</div>
-    {{ ui.auth_steps(auth_step|default(1), auth_total|default(2), auth_labels|default(['Вход', 'Подтверждение'])) }}
+    {% if not auth_hide_steps|default(false) %}{{ ui.auth_steps(auth_step|default(1), auth_total|default(2), auth_labels|default(['Вход', 'Подтверждение'])) }}{% endif %}
     {% block auth_sso %}{{ ui.sso_login_button() }}{% endblock %}
     {% block auth_content %}{% endblock %}
   </div>

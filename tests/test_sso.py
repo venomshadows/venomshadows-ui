@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from flask import Flask, session, render_template_string
+from flask import Flask, request, session, render_template_string
 
 from venomshadows_ui.sso import SSOClient
 from venomshadows_ui.sso_store import SSOStore
@@ -547,3 +547,148 @@ def test_logout_database_integrity_failure(sso):
                    "BEGIN SELECT RAISE(ABORT, 'storage failure'); END")
     response = app.test_client().post('/sso/logout', json={'token': sign(key, payload(typ='logout'))})
     assert response.status_code == 503
+
+
+class LegacySiteSSOClient(SSOClient):
+    # Site's integration at 9b3d71c must work without constructor changes.
+    public_endpoints = SSOClient.public_endpoints | {
+        'auth.login', 'auth.login_submit', 'pages.robots', 'static'}
+
+    def _check_session(self):
+        response = super()._check_session()
+        if request.path.startswith('/api/v1/') or request.path == '/healthz':
+            return None
+        return response
+
+
+@pytest.fixture
+def routing_app(tmp_path, monkeypatch):
+    monkeypatch.setenv('VENOM_SSO_DB', str(tmp_path / 'routing.db'))
+    (tmp_path / 'test.css').write_text('body {}')
+
+    def make(client_class=SSOClient, **options):
+        app = Flask(__name__, static_folder=str(tmp_path), static_url_path='/static')
+        app.config.update(SECRET_KEY='test', TESTING=True)
+        observed = []
+        app.before_request(lambda: observed.append(dict(session)))
+        for path, endpoint, methods in [
+            ('/login', 'auth.login', ['GET']),
+            ('/login', 'auth.login_submit', ['POST']),
+            ('/robots.txt', 'pages.robots', ['GET']),
+            ('/api/v1/job', 'api', ['POST']),
+            ('/healthz', 'health', ['GET']),
+            ('/healthz/ready', 'ready', ['GET']),
+            ('/machine/job', 'machine', ['POST']),
+            ('/private', 'home', ['GET', 'POST']),
+            ('/apiary', 'apiary', ['POST']),
+        ]:
+            app.add_url_rule(path, endpoint, lambda: 'service', methods=methods)
+        cleared = []
+        client = client_class(
+            app, service='site', is_authenticated=lambda: bool(session.get('logged_in')),
+            establish=lambda: session.update(logged_in=True),
+            clear=lambda: cleared.append(True), login_endpoint='auth.login',
+            home_endpoint='home', public_key=Ed25519PrivateKey.generate().public_key(),
+            **options)
+        return app, client, observed, cleared
+    return make
+
+
+@pytest.mark.parametrize('reason', ['expired', 'revoked', 'disabled'])
+@pytest.mark.parametrize('method,path,status', [
+    ('GET', '/login?direct=1', 200), ('GET', '/static/test.css', 200),
+    ('POST', '/api/v1/job', 200), ('GET', '/healthz', 200),
+    ('GET', '/healthz/ready', 200), ('GET', '/robots.txt', 303),
+    ('POST', '/login', 401), ('GET', '/private', 303),
+    ('POST', '/private', 401), ('POST', '/apiary', 401),
+])
+def test_default_session_routing(routing_app, reason, method, path, status):
+    app, client, observed, cleared = routing_app()
+    sid = new_id()
+    if reason == 'revoked':
+        client.store.consume(payload(typ='logout', sid=sid), time.time(), revoke=True)
+    elif reason == 'disabled':
+        client.enabled = False
+    browser = app.test_client()
+    with browser.session_transaction() as saved:
+        saved.update(logged_in=True, sso_sid=sid,
+                     sso_expires_at=1 if reason == 'expired' else time.time() + 500)
+    response = browser.open(path, method=method)
+    assert response.status_code == status
+    assert cleared == [True]
+    assert observed == ([{}] if status == 200 else [])
+    with browser.session_transaction() as saved:
+        assert not saved
+
+
+@pytest.mark.parametrize('options,path,status', [
+    ({'extra_public_endpoints': ('auth.login_submit',)}, '/login', 200),
+    ({'machine_paths': ('/machine/',)}, '/machine/job', 200),
+    ({'machine_paths': ('/machine/',)}, '/api/v1/job', 401),
+    ({'machine_paths': ()}, '/api/v1/job', 401),
+])
+def test_custom_session_routing(routing_app, options, path, status):
+    app, client, observed, cleared = routing_app(**options)
+    browser = app.test_client()
+    with browser.session_transaction() as saved:
+        saved.update(logged_in=True, sso_sid=new_id(), sso_expires_at=1)
+    assert browser.post(path).status_code == status
+    assert observed == ([{}] if status == 200 else [])
+    assert cleared == [True]
+
+
+@pytest.mark.parametrize('client_class,options', [
+    (SSOClient, {'extra_public_endpoints': ('pages.robots', 'auth.login_submit')}),
+    (LegacySiteSSOClient, {}),
+])
+def test_site_integration_compatibility(routing_app, client_class, options):
+    app, client, observed, cleared = routing_app(client_class, **options)
+    browser = app.test_client()
+    for method, path in [('GET', '/robots.txt'), ('POST', '/login'),
+                         ('GET', '/login?direct=1'), ('POST', '/api/v1/job'),
+                         ('GET', '/healthz'), ('GET', '/static/test.css')]:
+        with browser.session_transaction() as saved:
+            saved.update(logged_in=True, sso_sid=new_id(), sso_expires_at=1)
+        assert browser.open(path, method=method).status_code == 200
+    assert observed == [{}] * 6
+    assert cleared == [True] * 6
+    other_app, other, _, _ = routing_app()
+    assert 'pages.robots' not in other.public_endpoints
+    assert 'auth.login' not in SSOClient.public_endpoints
+
+
+@pytest.mark.parametrize('paths', ['/machine/', ('/',), ('relative',), (b'/api/',)])
+def test_machine_paths_rejects_unsafe_values(paths):
+    with pytest.raises((TypeError, ValueError)):
+        SSOClient(Flask(__name__), service='site', is_authenticated=lambda: False,
+                  establish=lambda: None, clear=lambda: None, login_endpoint='login',
+                  home_endpoint='home', public_key='', machine_paths=paths)
+
+
+@pytest.mark.parametrize('path, expected', [('/healthz', True), ('/healthz/ready', True),
+                                            ('/healthzx', False), ('/healthz-admin', False),
+                                            ('/api', True), ('/api/x', True), ('/apiary', False)])
+def test_machine_paths_match_whole_segments(path, expected):
+    client = SSOClient(Flask(__name__), service='site', is_authenticated=lambda: False,
+                       establish=lambda: None, clear=lambda: None, login_endpoint='login',
+                       home_endpoint='home', public_key='')
+    assert client._is_machine_path(path) is expected
+
+
+def test_auth_steps_can_be_hidden():
+    app = Flask(__name__)
+    from venomshadows_ui import VenomUI, NavItem
+    VenomUI(app, service='site', nav=[NavItem('home', 'Главная', 'home')],
+            home_endpoint='home', logout_endpoint='home', logo='x.png')
+    app.add_url_rule('/', 'home', lambda: 'ok')
+    with app.test_request_context('/'):
+        shown = render_template_string('{% extends "venom_ui/auth.html" %}')
+        hidden = render_template_string('{% extends "venom_ui/auth.html" %}{% set auth_hide_steps = true %}')
+    assert 'auth__steps' in shown and 'auth__steps' not in hidden
+
+
+def test_extra_public_endpoints_rejects_string():
+    with pytest.raises(TypeError):
+        SSOClient(Flask(__name__), service='site', is_authenticated=lambda: False,
+                  establish=lambda: None, clear=lambda: None, login_endpoint='login',
+                  home_endpoint='home', public_key='', extra_public_endpoints='auth.login_submit')

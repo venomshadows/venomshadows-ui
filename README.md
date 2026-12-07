@@ -12,7 +12,7 @@ SVG-иконки, каркасы Jinja, формы, уведомления и п
 ```toml
 [project]
 dependencies = [
-  "venomshadows-ui @ git+https://github.com/venomshadows/venomshadows-ui@v0.2.0",
+  "venomshadows-ui @ git+https://github.com/venomshadows/venomshadows-ui@v0.2.1",
 ]
 ```
 
@@ -85,7 +85,7 @@ view с подчёркиванием на конце. В шаблоне `nav_act
 уведомлениями, `content` — после. Заголовок и сетка страницы не добавляют
 ограничения максимальной ширины.
 
-Для входа расширяйте `venom_ui/auth.html`, задавайте `auth_step`, `auth_total`,
+Для входа расширяйте `venom_ui/auth.html`, задавайте `auth_step`, `auth_total` (на страницах статуса без шагов — `auth_hide_steps = true`),
 `auth_labels` и блок `auth_content`. Для собственного каркаса используйте
 `venom_ui/base.html` и блок `body`.
 
@@ -933,6 +933,120 @@ stdout содержит только открытый ключ. На Windows р�
 ошибки проверки дают `TokenError`. SQLite сохраняет использованные JTI до
 `exp + 30`, чтобы допуск часов не открывал окно повторного использования.
 
+### Подключение за 5 шагов
+
+Пример по интеграции site: существующее Flask-приложение `app`, blueprint
+`auth_bp` с именем `auth`, домашняя страница `pages.index`, форма `login.html`
+и проверка паролей остаются в сервисе. Установите пакет с пином v0.2.1 выше
+и задайте `VENOM_SSO_PUBLIC_KEY`. Без ключа остаётся прямой вход.
+
+1. Установите клиент в фабрике приложения после настройки Flask и VenomUI:
+
+   ```python
+   from flask import session
+   from venomshadows_ui.sso import SSOClient
+
+   def establish_sso_session():
+       session['stage'] = 'full'  # Используйте константу полного входа сервиса.
+       session.permanent = True
+
+   sso = SSOClient(
+       app, service='site',
+       is_authenticated=lambda: session.get('stage') == 'full',
+       establish=establish_sso_session, clear=lambda: session.clear(),
+       login_endpoint='auth.login', home_endpoint='pages.index',
+       extra_public_endpoints=('auth.login_submit', 'pages.robots'),
+   )
+   ```
+
+   `extra_public_endpoints` (по умолчанию пусто) дополняет протокольные endpoints; `login_endpoint`
+   сервиса и `'static'` добавляются автоматически. Указывайте имена endpoints,
+   а не URL. Если GET и POST входа имеют разные имена, добавьте POST отдельно.
+   При необходимости добавьте endpoint статики blueprint, например `venom_ui.static`.
+   Эти endpoints доступны после очистки устаревшей сессии.
+
+   `machine_paths=('/api/', '/healthz')` — префиксы `request.path` для всех
+   методов, включая POST. Устаревшая сессия очищается, затем запрос продолжается;
+   API-ключ по-прежнему проверяет сервис. `/healthz/ready` также соответствует
+   префиксу, `/apiary` — нет. Переданный набор заменяет стандартный;
+   `machine_paths=()` отключает исключения по пути. Это не CSRF-исключения.
+   Остальные страницы при устаревшей сессии получают 303 на вход (GET) или 401
+   (другие методы) до выполнения view. Прямые сессии без `sso_sid` не затрагиваются.
+   Подклассы версии 0.2.0 с расширением `public_endpoints` и вызовом
+   `super()._check_session()` продолжают работать; для этой настройки наследование
+   больше не требуется.
+
+2. Добавьте SSO в существующий `login_required` и применяйте его к защищённым view:
+
+   ```python
+   from functools import wraps
+   from flask import current_app, redirect, request, session, url_for
+
+   def login_required(view):
+       @wraps(view)
+       def wrapped(*args, **kwargs):
+           if session.get('stage') != 'full':
+               sso = current_app.extensions['venom_sso']
+               next_path = request.full_path if request.query_string else request.path
+               response = sso.login_redirect(next_path)
+               if response is not None:
+                   return response
+               return redirect(url_for('auth.login', direct=1,
+                                       sso_unavailable=int(sso.unavailable)))
+           return view(*args, **kwargs)
+       return wrapped
+   ```
+
+3. В GET страницы входа предусмотрите запасной вход `/login?direct=1`:
+
+   ```python
+   from flask import current_app, redirect, render_template, request, session, url_for
+
+   @auth_bp.get('/login')
+   def login():
+       if session.get('stage') == 'full':
+           return redirect(url_for('pages.index'))
+       if request.args.get('direct') != '1':
+           response = current_app.extensions['venom_sso'].login_redirect(
+               request.args.get('next'))
+           if response is not None:
+               return response
+       return render_template('login.html', error=None)
+   ```
+
+   Существующий POST `auth.login_submit` проверяет пароли и CSRF как прежде.
+   Шаблон на основе `venom_ui/auth.html` уже содержит SSO-кнопку и баннер
+   недоступности. `direct=1` позволяет открыть форму без обращения к auth.
+
+4. Замените обработчик выхода (POST с CSRF) на:
+
+   ```python
+   @auth_bp.post('/logout')
+   def logout():
+       sso = current_app.extensions['venom_sso']
+       was_sso = 'sso_sid' in session
+       session.clear()
+       if sso.enabled and was_sso:
+           return redirect(sso.logout_url())
+       return redirect(url_for('auth.login', direct=1))
+   ```
+
+5. Исключите подписанный back-channel logout из CSRF. Для Flask-WTF после
+   создания клиента вызовите `sso.exempt_csrf(csrf)`, где `csrf` — ваш `CSRFProtect`.
+   Для собственной проверки, как в site, добавьте в начало существующего guard:
+
+   ```python
+   sso = current_app.extensions.get('venom_sso')
+   if sso and request.endpoint in sso.csrf_exempt_endpoints:
+       return None
+   # Далее существующая проверка CSRF сервиса.
+   ```
+
+   Исключение касается только `venom_sso.logout`; форма входа и обычный `/logout`
+   сохраняют CSRF-защиту. Если есть глобальный guard входа, разрешите в нём
+   `sso.public_endpoints`; машинные маршруты должны проходить собственную
+   проверку ключа независимо от браузерной сессии.
+
 ### Защита SSO и эксплуатация
 
 - Пустой или пробельный публичный ключ выключает SSO. При этом первый обработчик
@@ -940,7 +1054,7 @@ stdout содержит только открытый ключ. На Windows р�
 - Проверка отзыва/срока работает до обработчиков сервиса, даже зарегистрированных
   раньше клиента. Не переставляйте другие обработчики перед ней вручную.
   При отказе GET получает 303 на вход с безопасным `next`, остальные методы — 401;
-  view не выполняется. Публичные протокольные endpoints после очистки доступны.
+  view не выполняется. Публичные endpoints и `machine_paths` после очистки доступны.
 - Перед `establish()` сессия полностью очищается; `next` сохраняется отдельно.
   Старый CSRF-токен и кэш Flask-WTF в `g` удаляются: генератор выдаст новый токен.
   Собственный CSRF-механизм должен создавать токен при его отсутствии в сессии.
