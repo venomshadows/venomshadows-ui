@@ -18,12 +18,32 @@
 {% if engine in ('yandex', 'google') %}<img class="engine-logo" src="{{ venom_ui.static('img/' ~ engine ~ '.svg') }}" alt="" width="20" height="20">{% endif %}
 {%- endmacro %}
 
+{% macro _service_link(item) -%}
+{% if item.current %}<span class="service-link service-link--current" aria-current="page">{{ item.label }}</span>{% else %}<a class="service-link" href="{{ item.url }}">{{ item.label }}</a>{% endif %}
+{%- endmacro %}
+
+{% macro service_links() -%}
+{% set links = venom_ui.service_links %}
+<div class="topbar__services">
+  <nav class="service-links" aria-label="Сервисы venom_shadows">
+    {% for item in links %}{{ _service_link(item) }}{% endfor %}
+  </nav>
+  <details class="service-menu" data-service-menu>
+    <summary class="service-menu__toggle" aria-label="Сервисы{% for item in links if item.current %}, текущий: {{ item.label }}{% endfor %}">Сервисы{% for item in links if item.current %}<span class="service-menu__current">: {{ item.label }}</span>{% endfor %}{{ icon('chevron-down') }}</summary>
+    <nav class="service-menu__panel" aria-label="Сервисы venom_shadows">
+      {% for item in links %}{{ _service_link(item) }}{% endfor %}
+    </nav>
+  </details>
+</div>
+{%- endmacro %}
+
 {# Реестр сервиса определяет ссылки; выход всегда защищён POST-формой. #}
 {% macro topbar(active=None, burger=False) -%}
 {% set active = venom_ui.active_nav(active) %}
 <header class="topbar" data-sidebar-behind>
   {% if burger %}<button class="icon-btn burger" type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="sidebar" data-sidebar-toggle>{{ icon('menu') }}</button>{% endif %}
   <a class="topbar__brand" href="{{ url_for(venom_ui.home_endpoint) }}" aria-label="{{ venom_ui.logo_alt }} — на главную">{{ logo() }}</a>
+  {% if venom_ui.service_links_enabled %}{{ service_links() }}{% endif %}
   <form class="topbar__logout" method="post" action="{{ url_for(venom_ui.logout_endpoint) }}">
     {{ venom_ui.csrf() }}<button class="topbar__logout-btn" type="submit">Выйти</button>
   </form>

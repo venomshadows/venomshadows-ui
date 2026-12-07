@@ -26,11 +26,29 @@ from markupsafe import Markup
 from .icons import icon
 from .timefmt import dt_full, rel_time
 
-__all__ = ["NavItem", "VenomUI", "__version__"]
+__all__ = ["NavItem", "ServiceLink", "SERVICES", "VenomUI", "__version__"]
 
-__version__ = "0.1.10"
+__version__ = "0.1.11"
 
 EXTENSION_KEY = "venom_ui"
+
+
+@dataclass(frozen=True)
+class ServiceLink:
+    key: str
+    label: str
+    url: str
+
+
+SERVICES = tuple(
+    ServiceLink(key, key, f"https://{key}.venomshadows.ru/")
+    for key in ("dep", "drop", "site", "brand", "top", "index", "rkn", "complaints")
+)
+
+
+@dataclass(frozen=True)
+class _ContextServiceLink(ServiceLink):
+    current: bool
 
 
 @dataclass(frozen=True)
@@ -71,6 +89,15 @@ class UIContext:
     logo: str
     csrf_field: Callable[[], str] | None
     version: str = __version__
+    service_links_enabled: bool = True
+
+    @property
+    def service_links(self) -> tuple[_ContextServiceLink, ...]:
+        current = self.service.strip().lower()
+        return tuple(
+            _ContextServiceLink(item.key, item.label, item.url, item.key == current)
+            for item in SERVICES
+        )
 
     @property
     def logo_alt(self) -> str:
@@ -118,6 +145,7 @@ class VenomUI:
         logout_endpoint: str,
         logo: str,
         csrf_field: Callable[[], str] | None = None,
+        service_links: bool = True,
     ) -> UIContext:
         context = UIContext(
             service=service,
@@ -126,6 +154,7 @@ class VenomUI:
             logout_endpoint=logout_endpoint,
             logo=logo,
             csrf_field=csrf_field,
+            service_links_enabled=service_links,
         )
         if not context.nav:
             raise ValueError("VenomUI: пустое меню — нужен хотя бы один NavItem")

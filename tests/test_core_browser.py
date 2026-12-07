@@ -47,12 +47,15 @@ def test_topbar_narrow_tab_order_and_wide_layout(page, live_url):
     tabs = page.locator('.topbar__tab')
     brand.focus()
     page.keyboard.press('Tab')
+    assert page.locator('.service-menu__toggle').evaluate('(el) => el === document.activeElement')
+    page.keyboard.press('Tab')
     assert logout.evaluate('(el) => el === document.activeElement')
     logout_box = logout.bounding_box()
     for tab in tabs.all():
         page.keyboard.press('Tab')
         assert tab.evaluate('(el) => el === document.activeElement')
-        assert tab.bounding_box()['y'] >= logout_box['y'] + logout_box['height']
+        assert abs(tab.bounding_box()['y'] - logout_box['y']) < 1
+        assert tab.bounding_box()['y'] >= brand.bounding_box()['y'] + brand.bounding_box()['height']
 
     page.set_viewport_size({'width': 1600, 'height': 1000})
     logout_box = logout.bounding_box()

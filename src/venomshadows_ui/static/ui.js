@@ -8,7 +8,7 @@
   }
 
   // Фокус возвращаем только с клавиатуры: клик снаружи уже выбрал новую цель.
-  function closeCheckboxMenu(menu, restoreFocus) {
+  function closeDetailsMenu(menu, restoreFocus) {
     menu.open = false;
     if (restoreFocus) menu.querySelector("summary").focus({ preventScroll: true });
   }
@@ -18,15 +18,15 @@
     if (menu) updateCheckboxCount(menu);
   });
   document.addEventListener("click", event => {
-    document.querySelectorAll("details.checkbox-menu[open]").forEach(menu => {
-      if (!menu.contains(event.target)) closeCheckboxMenu(menu);
+    document.querySelectorAll("details.checkbox-menu[open], details[data-service-menu][open]").forEach(menu => {
+      if (!menu.contains(event.target)) closeDetailsMenu(menu);
     });
   });
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
-    document.querySelectorAll("details.checkbox-menu[open]").forEach(menu => {
+    document.querySelectorAll("details.checkbox-menu[open], details[data-service-menu][open]").forEach(menu => {
       event.preventDefault();
-      closeCheckboxMenu(menu, true);
+      closeDetailsMenu(menu, true);
     });
   });
   document.querySelectorAll("details.checkbox-menu").forEach(updateCheckboxCount);

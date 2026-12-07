@@ -70,7 +70,7 @@ def test_font_scale_and_weights():
 
 
 def test_breakpoints_and_logo():
-    widths = {860, 861, 699, 700, 640, 641, 480, 481, 360, 361}
+    widths = {1439, 1440, 860, 861, 699, 700, 640, 641, 480, 481, 360, 361}
     for name, css in css_sources():
         for selectors, body in css_rules(css):
             if selectors.startswith('@media'):
