@@ -1,4 +1,10 @@
 {# Иконки берутся из одного набора, не из системного шрифта. #}
+{% macro sso_login_button() -%}
+{% if venom_sso is defined and venom_sso.enabled %}
+{% if venom_sso.unavailable %}<p role="status">Единый вход недоступен — войдите напрямую</p>{% endif %}
+<p><a class="btn" href="{{ url_for('venom_sso.start', next=request.args.get('next', '/')) }}">Войти через единый вход</a></p>
+{% endif %}
+{%- endmacro %}
 {% macro icon(name, class_='') -%}{{ venom_icon(name, class_) }}{%- endmacro %}
 {# Псевдоним сохраняет доступ к макросу при аргументе icon. #}
 {% set _icon = icon %}

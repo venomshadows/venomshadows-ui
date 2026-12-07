@@ -12,7 +12,7 @@ SVG-иконки, каркасы Jinja, формы, уведомления и п
 ```toml
 [project]
 dependencies = [
-  "venomshadows-ui @ git+https://github.com/venomshadows/venomshadows-ui@v0.1.11",
+  "venomshadows-ui @ git+https://github.com/venomshadows/venomshadows-ui@v0.2.0",
 ]
 ```
 
@@ -850,3 +850,120 @@ stack-флаги колонок и добавьте `settings_toc` при шес
 Сервисам достаточно поднять пин пакета до `v0.1.11`, менять шаблоны не нужно.
 Для отключения передайте `service_links=False` в `VenomUI(app, ...)`
 или `VenomUI.init_app(app, ...)`.
+
+## Единый вход
+
+Начиная с 0.2.0 пакет предоставляет `venomshadows_ui.sso.SSOClient` и общий
+формат подписанных сообщений `venomshadows_ui.sso_tokens`. Зависимость: cryptography>=41.
+Auth выдаёт одноразовый билет Ed25519 на 60 секунд, сервис проверяет подпись,
+аудиторию и state и создаёт свою сессию. Общей cookie домена нет.
+Уведомление о выходе действует 300 секунд, отзыв SID хранится 13 часов.
+
+Переменные окружения: `VENOM_SSO_PUBLIC_KEY` — base64url 32 сырых байт открытого
+ключа без padding; `VENOM_SSO_DB` — путь SQLite (по умолчанию
+`app.instance_path/venom_sso.db`). Без ключа SSO выключен и маршруты не создаются.
+Некорректный заданный ключ вызывает ошибку запуска. Вместо окружения можно
+передать `public_key=` (строку либо Ed25519PublicKey).
+
+После настройки Flask и VenomUI (проверка SSO сама вставляется первой в `before_request`):
+
+```python
+from flask import session
+from venomshadows_ui.sso import SSOClient
+
+sso = SSOClient(app, service="site",
+    is_authenticated=lambda: bool(session.get("authenticated")),
+    establish=lambda: session.update(authenticated=True),
+    clear=lambda: session.clear(),
+    login_endpoint="auth.login", home_endpoint="index")
+```
+
+`establish()` без аргументов выставляет все признаки полного входа сервиса
+(включая прохождение второго пароля). После него клиент сам сохраняет
+`sso_sid` и `sso_expires_at`: min(12 часов, exp_session). `clear()` удаляет признаки
+входа. Клиент проверяет срок и отзыв перед каждым запросом. Сервис настраивает
+SECRET_KEY и cookie Secure/HttpOnly/SameSite=Lax; срок cookie должен позволять
+12-часовую сессию. При прямом входе нужно удалить старые `sso_sid` и
+`sso_expires_at`, если форма допускает смену уже вошедшего пользователя.
+
+В GET-обработчике входа перед отрисовкой своей формы:
+
+```python
+from flask import request
+
+if request.args.get("direct") != "1":
+    response = sso.login_redirect(request.args.get("next"))
+    if response is not None:
+        return response
+# Далее существующая форма логина и двух паролей.
+```
+
+`login_redirect(next_path)` возвращает redirect либо None. Проверка `/healthz`
+имеет общий дедлайн 1,5 с, включая DNS; оба результата кэшируются на 30 с в процессе. При None
+форма, отрисованная в том же запросе, показывает баннер недоступности.
+`/sso/start` при недоступности ведёт на запасной вход с `direct=1&sso_unavailable=1`.
+Параметр `direct=1` обязателен для обхода автоматического перенаправления при
+выборе запасного входа. Значение next ограничено безопасным локальным путём.
+
+В глобальном ограничителе доступа разрешите `request.endpoint in sso.public_endpoints`:
+GET `/sso/start`, GET `/sso/callback`, POST `/sso/logout` доступны без входа.
+В своей CSRF-проверке пропускайте **только**
+`request.endpoint in sso.csrf_exempt_endpoints`. Для Flask-WTF:
+`sso.exempt_csrf(csrf)`. Машинный POST `/sso/logout` принимает JSON `{"token":"..."}`
+и авторизуется подписью; остальные POST сохраняют обычную CSRF-защиту.
+Обработчик выхода сервиса (POST-форма «Выйти», защищённая CSRF) сначала очищает сессию, затем возвращает
+`redirect(sso.logout_url())`, если SSO включён. Auth показывает подтверждение
+общего выхода. Прямые сессии без SID не отзываются центральным сервисом.
+
+В `venom_ui/auth.html` кнопка и баннер подключаются автоматически; текущие формы
+не меняются (проверены наследующие шаблоны site и top). Для своей страницы:
+`{% import 'venom_ui/macros.html' as ui %}{{ ui.sso_login_button() }}`.
+Блок `auth_sso` позволяет переопределить размещение кнопки.
+
+Генерация ключей вне репозитория:
+`python -m venomshadows_ui.sso_keygen <путь-к-private.pem>`.
+Файл создаётся эксклюзивно с режимом 0600, существующий не перезаписывается;
+stdout содержит только открытый ключ. На Windows режим POSIX не управляет ACL:
+каталог ключа должен иметь закрытый ACL владельца; 0600 обеспечивается на POSIX.
+Закрытый ключ нужен только auth. API формата:
+`sign(private_key, payload)`, `verify(public_key, token, *, typ, aud, max_age, now=None)`,
+`new_id()`, `load_private_key(path_or_base64url)`, `load_public_key(base64url)`,
+`generate_keypair()` → `(pem_bytes, public_base64url)`.
+Проверка требует точного набора полей из design.md, допускает ±30 секунд;
+ошибки проверки дают `TokenError`. SQLite сохраняет использованные JTI до
+`exp + 30`, чтобы допуск часов не открывал окно повторного использования.
+
+### Защита SSO и эксплуатация
+
+- Пустой или пробельный публичный ключ выключает SSO. При этом первый обработчик
+  запроса сбрасывает любую сессию с `sso_sid`; прямые сессии сохраняются.
+- Проверка отзыва/срока работает до обработчиков сервиса, даже зарегистрированных
+  раньше клиента. Не переставляйте другие обработчики перед ней вручную.
+  При отказе GET получает 303 на вход с безопасным `next`, остальные методы — 401;
+  view не выполняется. Публичные протокольные endpoints после очистки доступны.
+- Перед `establish()` сессия полностью очищается; `next` сохраняется отдельно.
+  Старый CSRF-токен и кэш Flask-WTF в `g` удаляются: генератор выдаст новый токен.
+  Собственный CSRF-механизм должен создавать токен при его отсутствии в сессии.
+- `auth_url` должен быть HTTPS origin без пути (даже `/`), query, fragment и
+  credentials. Для тестов допускается HTTP через явный `allow_http=True`.
+  Health не следует редиректам; любые исключения означают недоступность.
+  Сеть выполняется вне lock, одна проба в полёте; остальные запросы используют
+  действующий кэш или считают auth недоступным. Зависший DNS может оставить один
+  daemon-поток до завершения системного вызова, но не блокирует новые запросы.
+- `/sso/logout` ограничен 4 KiB (превышение: 413). Повтор валидного токена с
+  погашенным JTI или отозванным SID возвращает 200 `{"ok":true}`. Истёкший за допуск
+  часов токен требует новой подписи auth. Verify и consume используют одно время.
+- Используйте отдельный `VENOM_SSO_DB` на каждый сервис. Новые файл БД и конечный
+  каталог создаются с POSIX-правами 0600/0700; существующие права не меняются.
+  Ошибка SQLite даёт callback/logout 503 для повтора. Ошибка проверки отзыва
+  сбрасывает SSO-сессию. Прямые сессии не обращаются к БД.
+- Callback, его ошибки и ответы на URL с `ticket` получают
+  `Referrer-Policy: no-referrer` и `Cache-Control: no-store`. Исключите query callback
+  из access-логов приложения и reverse proxy: заголовки не удаляют ticket из логов.
+  SameSite=Strict может блокировать cookie cross-site callback и ломать state;
+  используйте Lax.
+- Keygen записывает временный файл 0600 в том же каталоге, делает fsync и атомарно
+  публикует его без перезаписи существующего файла или symlink: Windows rename,
+  POSIX link/unlink (обычный POSIX rename перезаписывает цель). При сбое временный
+  файл удаляется. Загрузчик закрытого ключа предупреждает в лог о POSIX-правах шире
+  0600. Передача `Path` явно отличает путь от 43-символьного сырого ключа.

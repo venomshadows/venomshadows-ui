@@ -5,6 +5,7 @@
   <div class="panel auth__card">
     <div class="auth__brand">{{ ui.logo('auth') }}</div>
     {{ ui.auth_steps(auth_step|default(1), auth_total|default(2), auth_labels|default(['Вход', 'Подтверждение'])) }}
+    {% block auth_sso %}{{ ui.sso_login_button() }}{% endblock %}
     {% block auth_content %}{% endblock %}
   </div>
 </main>

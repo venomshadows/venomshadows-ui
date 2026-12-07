@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вход не удался</title>
+{% if venom_ui is defined %}<link rel="stylesheet" href="{{ venom_ui.static('tokens.css') }}"><link rel="stylesheet" href="{{ venom_ui.static('ui.css') }}">{% endif %}
+<main class="auth"><div class="panel auth__card">
+<h1>Вход не удался, попробуйте ещё раз</h1>
+<p><a href="{{ url_for('venom_sso.start') }}">Повторить единый вход</a></p>
+<p><a href="{{ fallback_url }}">Войти напрямую</a></p>
+</div></main></html>

@@ -28,7 +28,7 @@ from .timefmt import dt_full, rel_time
 
 __all__ = ["NavItem", "ServiceLink", "SERVICES", "VenomUI", "__version__"]
 
-__version__ = "0.1.11"
+__version__ = "0.2.0"
 
 EXTENSION_KEY = "venom_ui"
 
