@@ -692,3 +692,129 @@ def test_extra_public_endpoints_rejects_string():
         SSOClient(Flask(__name__), service='site', is_authenticated=lambda: False,
                   establish=lambda: None, clear=lambda: None, login_endpoint='login',
                   home_endpoint='home', public_key='', extra_public_endpoints='auth.login_submit')
+
+
+@pytest.fixture
+def service_logout(sso):
+    from flask import abort, redirect
+    app, client, key = sso
+    client.logout_endpoints = frozenset({'service_logout'})
+    def logout():
+        app.extensions['service_calls'].append('logout_view')
+        if request.form.get('csrf') != session.get('csrf') or 'csrf' not in session:
+            abort(400)
+        return client.logout_response() or redirect('/login?direct=1', 303)
+    app.add_url_rule('/logout', 'service_logout', logout, methods=['POST'])
+    return app, client, key
+
+
+@pytest.mark.parametrize('state', ['revoked', 'expired', 'absent', 'partial', 'direct', 'valid'])
+@pytest.mark.parametrize('healthy', [True, False])
+def test_service_logout(service_logout, monkeypatch, state, healthy):
+    app, client, key = service_logout
+    monkeypatch.setattr(client, '_healthy', lambda: healthy)
+    browser = app.test_client()
+    sid = new_id()
+    if state == 'revoked':
+        client.store.consume(payload(typ='logout', sid=sid), time.time(), revoke=True)
+    with browser.session_transaction() as saved:
+        if state != 'absent':
+            saved.update(logged_in=state != 'partial', csrf='secret')
+        if state in ('revoked', 'expired', 'valid'):
+            saved.update(sso_sid=sid, sso_expires_at=1 if state == 'expired' else time.time()+500)
+    response = browser.post('/logout', data={'csrf': 'secret'} if state in ('direct', 'valid') else {})
+    assert response.status_code == 303
+    assert response.location == (client.logout_url() if healthy else '/login?direct=1')
+    assert ('logout_view' in app.extensions['service_calls']) == (state in ('direct', 'valid'))
+    with browser.session_transaction() as saved:
+        assert not saved
+
+
+@pytest.mark.parametrize('sso_session', [False, True])
+def test_authenticated_logout_keeps_csrf(service_logout, sso_session):
+    app, client, key = service_logout
+    browser = app.test_client()
+    with browser.session_transaction() as saved:
+        saved.update(logged_in=True, csrf='secret')
+        if sso_session:
+            saved.update(sso_sid=new_id(), sso_expires_at=time.time()+500)
+    assert browser.post('/logout').status_code == 400
+    assert 'logout_view' in app.extensions['service_calls']
+    with browser.session_transaction() as saved:
+        assert saved['logged_in']
+
+
+def test_logout_endpoint_from_late_ui(service_logout):
+    from venomshadows_ui import NavItem, VenomUI
+    app, client, key = service_logout
+    client.logout_endpoints = None
+    VenomUI(app, service='site', nav=[NavItem('home', 'home', 'Главная')], home_endpoint='home',
+            logout_endpoint='service_logout', logo='logo.png')
+    assert app.test_client().post('/logout').location == client.logout_url()
+
+
+def test_explicit_empty_logout_endpoints(service_logout):
+    app, client, key = service_logout
+    client.logout_endpoints = frozenset()
+    assert app.test_client().post('/logout').status_code == 400
+
+
+def test_disabled_logout_response(sso):
+    app, client, key = sso
+    client.enabled = False
+    with app.test_request_context():
+        session.update(logged_in=True, csrf='secret')
+        assert client.logout_response() is None
+        assert not session
+
+
+@pytest.mark.parametrize('value', ['logout', b'logout'])
+def test_logout_endpoints_rejects_string(routing_app, value):
+    with pytest.raises(TypeError, match='logout_endpoints'):
+        routing_app(logout_endpoints=value)
+
+
+@pytest.mark.parametrize('headers,status', [
+    ({'Accept': 'text/html'}, 303),
+    ({'Accept': 'application/json'}, 401),
+    ({'Accept': 'text/html, application/json'}, 401),
+    ({'Accept': 'text/html', 'X-Requested-With': 'XMLHttpRequest'}, 401),
+    ({'Accept': 'text/html;q=0.9, application/json;q=0.5'}, 303),
+    ({'Accept': '*/*', 'Sec-Fetch-Mode': 'navigate'}, 303),
+    ({'Accept': 'text/html', 'Sec-Fetch-Mode': 'cors'}, 401),
+    ({'Accept': 'text/html', 'Sec-Fetch-Mode': 'same-origin'}, 401),
+])
+def test_revoked_browser_post(sso, headers, status):
+    app, client, key = sso
+    calls = app.extensions['service_calls']
+    app.add_url_rule('/protected', 'protected', lambda: calls.append('view') or 'unsafe', methods=['POST'])
+    sid = new_id()
+    client.store.consume(payload(typ='logout', sid=sid), time.time(), revoke=True)
+    browser = app.test_client()
+    with browser.session_transaction() as saved:
+        saved.update(logged_in=True, sso_sid=sid, sso_expires_at=time.time()+500)
+    response = browser.post('/protected', headers=headers)
+    assert response.status_code == status
+    assert calls == []
+    if status == 303:
+        assert parse_qs(urlsplit(response.location).query)['next'] == ['/']
+
+
+def test_machine_html_post_still_reaches_service(routing_app):
+    app, client, observed, cleared = routing_app()
+    browser = app.test_client()
+    with browser.session_transaction() as saved:
+        saved.update(sso_sid=new_id(), sso_expires_at=1)
+    assert browser.post('/api/v1/job', headers={'Accept': 'text/html'}).status_code == 200
+    assert observed == [{}]
+
+
+@pytest.mark.parametrize('healthy', [True, False])
+def test_cookieless_logout_keeps_victim_cookie(service_logout, monkeypatch, healthy):
+    # A cross-site POST arrives without the SameSite=Lax cookie: no deleting Set-Cookie.
+    app, client, key = service_logout
+    monkeypatch.setattr(client, '_healthy', lambda: healthy)
+    response = app.test_client().post('/logout')
+    assert response.status_code == 303
+    assert response.location == (client.logout_url() if healthy else '/login?direct=1')
+    assert 'Set-Cookie' not in response.headers

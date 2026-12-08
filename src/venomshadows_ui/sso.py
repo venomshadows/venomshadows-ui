@@ -13,6 +13,7 @@ from urllib.request import build_opener, HTTPRedirectHandler
 
 from flask import Blueprint, g, jsonify, redirect, render_template, request, session, url_for
 
+from . import EXTENSION_KEY
 from .sso_store import SSOStore
 from .sso_tokens import (SERVICE_KEYS, SESSION_AGE, TICKET_AGE, LOGOUT_AGE,
                          TokenError, load_public_key, new_id, verify)
@@ -31,7 +32,7 @@ class SSOClient:
     def __init__(self, app, *, service, is_authenticated, establish, clear,
                  login_endpoint, home_endpoint, auth_url='https://auth.venomshadows.ru',
                  public_key=None, allow_http=False, extra_public_endpoints=(),
-                 machine_paths=('/api/', '/healthz')):
+                 machine_paths=('/api/', '/healthz'), logout_endpoints=None):
         self.service = service.lower()
         if self.service not in SERVICE_KEYS:
             raise ValueError('Unknown SSO service')
@@ -46,6 +47,9 @@ class SSOClient:
         self.auth_url = auth_url
         self.is_authenticated, self.establish, self.clear = is_authenticated, establish, clear
         self.login_endpoint, self.home_endpoint = login_endpoint, home_endpoint
+        if isinstance(logout_endpoints, (str, bytes)):
+            raise TypeError('logout_endpoints must be a sequence of endpoint names, not a string')
+        self.logout_endpoints = None if logout_endpoints is None else frozenset(logout_endpoints)
         if isinstance(extra_public_endpoints, (str, bytes)):
             raise TypeError('extra_public_endpoints must be a sequence of endpoint names, not a string')
         self.public_endpoints = (self.public_endpoints
@@ -211,8 +215,29 @@ class SSOClient:
                 return True
         return False
 
+    def logout_response(self):
+        # An empty session must stay untouched: clearing it would send a deleting
+        # Set-Cookie, and a cross-site POST arrives without the Lax cookie.
+        if session:
+            self.clear()
+            session.clear()
+        if self.enabled and self._healthy():
+            return redirect(self.logout_url(), 303)
+        return None
+
+    def _logout_redirect(self):
+        # No full login left: nothing for CSRF to protect, only a confirmation page on auth.
+        return self.logout_response() or redirect(url_for(self.login_endpoint, direct=1), 303)
+
     def _check_session(self):
+        endpoints = self.logout_endpoints
+        if endpoints is None:
+            ui = self.app.extensions.get(EXTENSION_KEY)
+            endpoints = (ui.logout_endpoint,) if ui else ()
+        logout = self.enabled and request.endpoint in endpoints
         if 'sso_sid' not in session:
+            if logout and not self.is_authenticated():
+                return self._logout_redirect()
             return None
         sid = session.get('sso_sid')
         now = time.time()
@@ -224,6 +249,8 @@ class SSOClient:
         except sqlite3.Error:
             invalid = True
         if invalid:
+            if logout:
+                return self._logout_redirect()
             self.clear()
             session.clear()
             # Clear stale browser credentials even on public and machine routes.
@@ -234,4 +261,9 @@ class SSOClient:
             if request.method == 'GET':
                 next_path = self._safe_next(request.full_path[:-1] if request.full_path.endswith('?') and not request.query_string else request.full_path)
                 return redirect(url_for(self.login_endpoint, next=next_path), code=303)
+            mode = request.headers.get('Sec-Fetch-Mode')
+            if (mode == 'navigate' if mode else
+                    'X-Requested-With' not in request.headers
+                    and request.accept_mimetypes['text/html'] > request.accept_mimetypes['application/json']):
+                return redirect(url_for(self.login_endpoint, next=url_for(self.home_endpoint)), 303)
             return jsonify(ok=False), 401

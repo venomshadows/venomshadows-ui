@@ -1,8 +1,5 @@
 """Process-safe replay and revocation storage."""
-import sqlite3
-import os
-from contextlib import contextmanager
-from pathlib import Path
+from ._sqlite import connection, initialize
 
 from .sso_tokens import CLOCK_SKEW
 
@@ -10,26 +7,13 @@ from .sso_tokens import CLOCK_SKEW
 class SSOStore:
     def __init__(self, path):
         self.path = str(path)
-        Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        try:
-            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            os.close(fd)
+        initialize(self.path)
         with self.connection() as db:
-            db.execute('PRAGMA journal_mode=WAL')
             db.execute('CREATE TABLE IF NOT EXISTS used_jti (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL)')
             db.execute('CREATE TABLE IF NOT EXISTS revoked_sid (sid TEXT PRIMARY KEY, until INTEGER NOT NULL)')
 
-    @contextmanager
     def connection(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        return connection(self.path)
 
     def consume(self, payload, now, *, revoke=False):
         with self.connection() as db:
