@@ -28,7 +28,7 @@ venomshadows_ui = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = ["src", "tests"]
 
 [tool.setuptools.dynamic]
 version = { attr = "venomshadows_ui.__version__" }

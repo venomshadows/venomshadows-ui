@@ -292,6 +292,11 @@
 </dialog>
 {%- endmacro %}
 
+{# Плавающая кнопка «Наверх»: без скрипта остаётся скрытой, видимость и подъём над нижними панелями задаёт ui.js. #}
+{% macro scroll_top(label='Наверх') -%}
+<button type="button" class="scroll-top" aria-label="{{ label }}" title="{{ label }}" data-scroll-top data-sidebar-behind hidden>{{ icon('chevron-up') }}</button>
+{%- endmacro %}
+
 {# Завершённый шаг отмечен SVG, текущий доступен скринридеру. #}
 {% macro auth_steps(current, total, labels) -%}
 {% set labels = labels or [] %}

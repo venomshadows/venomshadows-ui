@@ -963,3 +963,54 @@ input:user-invalid, select:user-invalid, textarea:user-invalid, [aria-invalid="t
   .page-header__actions .btn { flex: 1 1 100%; }
   .subnav { flex-wrap: wrap; overflow: visible; mask-image: none; }
 }
+
+/* ══ Кнопка «Наверх» ═════════════════════════════════════════════════════
+   Закреплена в правом нижнем углу окна. --scroll-top-lift (px) выставляет
+   ui.js, когда снизу закреплена панель (.bulk-bar, .table-scroll__hbar, [data-scroll-top-avoid]).
+   env() действует при viewport-fit=cover; без него Safari сам держит окно вне полосы жестов. */
+:root {
+  --scroll-top-size: var(--tap);
+  --scroll-top-gap: 1rem;
+}
+.scroll-top {
+  position: fixed;
+  right: calc(var(--scroll-top-gap) + env(safe-area-inset-right, 0px));
+  bottom: calc(var(--scroll-top-gap) + env(safe-area-inset-bottom, 0px) + var(--scroll-top-lift, 0px));
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--scroll-top-size);
+  height: var(--scroll-top-size);
+  padding: 0;
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel-2);
+  color: var(--color-accent-text);
+  box-shadow: var(--shadow-accent);
+  opacity: 0;
+  visibility: hidden;
+  translate: 0 .5rem;
+  transition: opacity .2s, visibility .2s, translate .2s, background-color .15s, var(--press-transition);
+}
+.scroll-top.is-visible { opacity: 1; visibility: visible; translate: 0 0; }
+/* Меню панели раскрывается вверх, к углу кнопки: пока оно открыто, кнопку прячем. */
+body:has(:is(.bulk-bar, [data-scroll-top-avoid]):not([hidden]) details[open]) .scroll-top { opacity: 0; visibility: hidden; }
+.scroll-top:hover { background: color-mix(in srgb, var(--bg-panel-2), var(--color-accent-text) 14%); }
+.scroll-top:active { scale: .96; }
+.scroll-top .icon { width: 1.25rem; height: 1.25rem; }
+/* Запас под кнопкой: последний ряд страницы не остаётся под ней. */
+@media screen {
+  body:has(> .scroll-top) .page {
+    padding-bottom: max(4rem, calc(var(--scroll-top-size) + 2 * var(--scroll-top-gap) + env(safe-area-inset-bottom, 0px)));
+  }
+}
+@media screen and (max-width: 640px) {
+  :root { --scroll-top-size: 40px; --scroll-top-gap: .75rem; }
+  /* Видимые 40px, зона нажатия — полные 44px. */
+  .scroll-top::before { content: ""; position: absolute; inset: calc((var(--scroll-top-size) - var(--tap)) / 2); }
+  body:has(> .scroll-top) .page {
+    padding-bottom: max(3rem, calc(var(--scroll-top-size) + 2 * var(--scroll-top-gap) + env(safe-area-inset-bottom, 0px)));
+  }
+}
+@media print { .scroll-top { display: none !important; } }

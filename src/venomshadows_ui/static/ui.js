@@ -383,5 +383,63 @@
     if (!(event.target instanceof Element)) return;
     event.target.querySelectorAll('[data-secret-reveal]').forEach(button => setSecretVisible(button, false));
   });
+  // Кнопка «Наверх». Прокручивается окно, либо элемент [data-scroll-top-root],
+  // если сервис прокручивает страницу внутри своего блока.
+  const SCROLL_TOP_AVOID = ".bulk-bar, .table-scroll__hbar, [data-scroll-top-avoid]";
+  const scrollTopButton = document.querySelector("[data-scroll-top]");
+  function initScrollTop(button) {
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const root = () => document.querySelector("[data-scroll-top-root]");
+    const offset = () => root()?.scrollTop ?? window.scrollY;
+    const height = () => root()?.clientHeight ?? window.innerHeight;
+    let current = 0;
+    // Подъём над закреплённой снизу панелью: только если панель реально пересекает
+    // кнопку на её обычном месте. null — панель слишком высокая, кнопку прячем.
+    function lift() {
+      const viewport = window.innerHeight;
+      const rect = button.getBoundingClientRect();
+      const base = viewport - (parseFloat(getComputedStyle(button).bottom) - current);
+      const top = base - button.offsetHeight;
+      let value = 0;
+      for (const panel of document.querySelectorAll(SCROLL_TOP_AVOID)) {
+        if (panel.hidden || !panel.getClientRects().length) continue;
+        const box = panel.getBoundingClientRect();
+        const crosses = box.top < base && box.bottom > top && box.left < rect.right && box.right > rect.left;
+        if (crosses) value = Math.max(value, Math.ceil(base - box.top));
+      }
+      return value > viewport / 2 - button.offsetHeight ? null : value;
+    }
+    let frame = 0;
+    function update() {
+      frame = 0;
+      let visible = offset() > height() * 0.9;
+      const value = visible ? lift() : 0;
+      if (value === null) visible = false;
+      current = value || 0;
+      button.style.setProperty("--scroll-top-lift", `${current}px`);
+      button.classList.toggle("is-visible", visible);
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    button.hidden = false;
+    // capture: событие прокрутки внутреннего блока не всплывает до window.
+    document.addEventListener("scroll", schedule, { passive: true, capture: true });
+    window.addEventListener("resize", schedule, { passive: true });
+    // Восстановление прокрутки после загрузки и возврата «Назад» не всегда даёт scroll.
+    window.addEventListener("load", schedule);
+    window.addEventListener("pageshow", schedule);
+    // Панель массовых действий появляется и меняет высоту без прокрутки.
+    new MutationObserver(records => {
+      if (records.some(record => record.target !== button)) schedule();
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "class", "style", "open"] });
+    button.addEventListener("click", () => {
+      const behavior = reducedMotion.matches ? "auto" : "smooth";
+      (root() || window).scrollTo({ top: 0, behavior });
+      // Кнопка вверху скрывается: с клавиатуры фокус переходит к началу содержимого.
+      if (button.matches(":focus-visible")) document.getElementById("main")?.focus({ preventScroll: true });
+      else button.blur();
+    });
+    update();
+  }
+  if (scrollTopButton) initScrollTop(scrollTopButton);
   window.VenomUI = Object.freeze({ copyFrom, resetBusy, setSidebarOpen, updateFileStatus, pluralRu, overflowEdges });
 })();

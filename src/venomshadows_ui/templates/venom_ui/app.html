@@ -16,6 +16,8 @@
     </main>
   </div>
   {{ ui.confirm_dialog() }}
+  {# scroll_top = false в шаблоне страницы отключает кнопку «Наверх». #}
+  {% if scroll_top is not defined or scroll_top %}{{ ui.scroll_top() }}{% endif %}
 {% endblock %}
 {# Блок вызывается один раз внутри aside; пустой блок убирает меню целиком. #}
 {% block sidebar %}{% endblock %}
